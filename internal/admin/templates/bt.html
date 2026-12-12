@@ -1,0 +1,76 @@
+{{define "content"}}
+{{$p := .Page}}
+<h1>宝塔同步</h1>
+<p class="muted" style="margin-bottom:18px">
+  登记域名后自动在宝塔面板完成：<b>建站点 → 签 Let's Encrypt 证书（HTTP 文件验证）→ 反代到本服务（保留原始 Host）</b>。
+  全程幂等：宝塔侧已存在的站点/证书/反代会被复用；宝塔侧被删则标「绑定丢失」，点部署即重建。
+  前提：宝塔面板 版本≥11 → 面板设置 → API → 开启，把 token 填到下面；域名 A 记录已指向本机。
+</p>
+
+<div class="grid2">
+  <div>
+    <form class="form" method="post" action="/admin/bt/save">
+      <h2 style="margin-top:0">API 对接配置</h2>
+      <div class="field"><label>面板 API 地址</label><input type="text" name="bt_api_url" value="{{$p.APIURL}}" placeholder="http://127.0.0.1:36536"></div>
+      <div class="field"><label>API Token（面板设置→API→开启后生成）</label><input type="text" name="bt_api_token" value="{{$p.APIToken}}" placeholder="32位token"></div>
+      <div class="field chk"><input type="checkbox" name="bt_auto_provision" {{if $p.Auto}}checked{{end}}> <label style="margin:0">新增/导入域名时自动部署（关闭则只手动点按钮）</label></div>
+      <details style="margin:10px 0">
+        <summary class="muted" style="cursor:pointer">高级路径（一般不用改）</summary>
+        <div class="field" style="margin-top:8px"><label>宝塔站点库</label><input type="text" name="bt_site_db" value="{{$p.SiteDB}}"></div>
+        <div class="field"><label>证书目录</label><input type="text" name="bt_cert_dir" value="{{$p.CertDir}}"></div>
+        <div class="field"><label>vhost 目录</label><input type="text" name="bt_vhost_dir" value="{{$p.VhostDir}}"></div>
+      </details>
+      <button class="btn" type="submit">保存配置</button>
+      {{if $p.ProvOn}}
+      <button class="btn gray" type="submit" formaction="/admin/bt/test">测试连接</button>
+      {{end}}
+      <p class="muted" style="font-size:12px;margin-top:10px">反代目标（本服务监听）：{{if $p.ProvOn}}{{$p.ProxyURL}}{{else}}未注入{{end}}</p>
+    </form>
+
+    <form method="post" action="/admin/bt/retry-all" style="margin-top:14px">
+      <button class="btn gray" type="submit">重试全部未完成绑定</button>
+    </form>
+  </div>
+
+  <div>
+    <table>
+      <tr><th>域名</th><th>状态</th><th>站点</th><th>证书/反代</th><th>操作</th></tr>
+      {{range $p.List}}
+      <tr>
+        <td class="mono">{{.Host}}{{if .Stale}} <span class="tag off">域名已移除</span>{{end}}</td>
+        <td>
+          {{if .Binding}}
+            {{if eq .Binding.Status "ok"}}<span class="tag on">{{.StatusZH}}</span>
+            {{else if or (eq .Binding.Status "failed") (eq .Binding.Status "lost")}}<span class="tag off">{{.StatusZH}}</span>
+            {{else}}<span class="tag">{{.StatusZH}}</span>{{end}}
+            {{if .Binding.LastError}}<div class="muted" style="font-size:11px;max-width:260px">{{.Binding.LastError}}</div>{{end}}
+          {{else}}<span class="muted">未部署</span>{{end}}
+        </td>
+        <td>{{if .Binding}}{{if .Binding.SiteID}}#{{.Binding.SiteID}}<div class="muted" style="font-size:11px">{{.Binding.SitePath}}</div>{{else}}-{{end}}{{else}}-{{end}}</td>
+        <td>
+          {{if .Binding}}{{if .Binding.CertOK}}✔{{else}}✘{{end}} / {{if .Binding.ProxyOK}}✔{{else}}✘{{end}}{{end}}
+          {{if .Binding}}<div class="muted" style="font-size:11px">重试{{.Binding.Retries}}次 · {{fmtTime .Binding.Updated}}</div>{{end}}
+        </td>
+        <td>
+          {{if $p.ProvOn}}
+          <form class="inline" method="post" action="/admin/bt/provision">
+            <input type="hidden" name="host" value="{{.Host}}">
+            <button class="btn sm{{if .Binding}}{{if eq .Binding.Status "ok"}} gray{{else}} danger{{end}}{{else}}{{end}}">{{if .Binding}}重新部署{{else}}部署{{end}}</button>
+          </form>
+          {{end}}
+          {{if .Binding}}
+          <form class="inline" method="post" action="/admin/bt/delete" onsubmit="return confirm('仅删除绑定记录，宝塔侧站点保留?')">
+            <input type="hidden" name="id" value="{{.Binding.ID}}"><button class="btn sm gray">解除绑定</button>
+          </form>
+          {{end}}
+        </td>
+      </tr>
+      {{else}}<tr><td colspan="5" class="muted">域名池为空——先到「域名」页添加，或在上方开启自动部署后批量导入</td></tr>{{end}}
+    </table>
+    <p class="muted" style="font-size:12px;margin-top:10px">
+      说明：「等DNS解析」= A 记录未生效，定时器每5分钟自动重试；「失败」多为面板 API 报错，详情在状态列小字里；
+      泛域名（*.xxx）不支持自动部署（宝塔建站点不接受 *），需在宝塔手动处理。
+    </p>
+  </div>
+</div>
+{{end}}

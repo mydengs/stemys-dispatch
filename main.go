@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"regexp"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"stemys/dispatch/internal/admin"
+	"stemys/dispatch/internal/btapi"
 	"stemys/dispatch/internal/captcha"
 	"stemys/dispatch/internal/dispatch"
 	"stemys/dispatch/internal/sign"
@@ -65,6 +67,11 @@ func main() {
 	}
 
 	ad := admin.New(db, cfg.Secret)
+	// 宝塔同步：域名登记后自动建站/签证书/反代（可选能力，配置在后台「宝塔同步」页，存 site_config）
+	prov := btapi.NewProvisioner(db)
+	prov.ProxyURL = proxyURLFor(cfg.Listen)
+	ad.SetProvisioner(prov)
+	go prov.Loop(5 * time.Minute)
 	capMgr := captcha.NewManager(cfg.Secret)
 
 	mux := http.NewServeMux()
@@ -98,6 +105,15 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// proxyURLFor 从监听地址提取 dispatch 的可达反代目标（宝塔 CreateProxy 的 proxysite）。
+func proxyURLFor(listen string) string {
+	_, port, err := net.SplitHostPort(listen)
+	if err != nil || port == "" {
+		return "http://127.0.0.1:8801"
+	}
+	return "http://127.0.0.1:" + port
 }
 
 func logging(next http.Handler) http.Handler {

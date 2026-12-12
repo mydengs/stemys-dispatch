@@ -166,6 +166,49 @@ mkdir -p devdata
 
 **能力边界（诚实声明）**：同一运营商池内，4G/5G 基站出口与家宽**无法用 IP 精确区分**（两者共享公告前缀段）；挂在运营商线路上的 IDC 会被算进白名单（由机房黑名单兜底）。能可靠区分的是「运营商接入 vs 非运营商出口」。
 
+## 宝塔同步（登记域名后自动建站 / 签证书 / 反代）
+
+解决「第 1 层逻辑注册（domains 表）与第 2 层物理绑定（vhost/证书/反代）脱节」：在后台登记域名后，本服务通过**宝塔面板开放 API** 自动完成物理绑定，全程无需登录面板手工点。
+
+**前提**：目标机装宝塔面板（11+，实测 13.0.0），面板设置 → API → 开启，拿到 token；域名 A 记录指向本机（DNS 这一步宝塔 API 管不到，需手动或自行接 DNS 服务商 API）。
+
+**启用**：后台 →「宝塔同步」页 → 填面板 API 地址（默认 `http://127.0.0.1:36536`）与 token → 「测试连接」→ 勾选「新增/导入域名时自动部署」→ 保存。
+
+**部署链（全部幂等，可反复触发）**：
+
+1. **DNS 检查**：域名未解析 → 状态「等DNS解析」，后台定时器每 5 分钟自动重试（最多 50 次）；`www.` 变体解析得到则一并并入同站点同证书；
+2. **建站点**：`create_website_multiple`（纯静态站点，路径/FTP/数据库全免）；宝塔侧已存在的站点/域名自动复用（直读宝塔站点库 `data/db/site.db` 反查站点 id/path）；
+3. **签证书**：`apply_cert_api`（Let's Encrypt，HTTP 文件验证，无需面板里预配 DNS API）；证书落盘 `/www/server/panel/vhost/cert/<站点>/`，磁盘已有证书即跳过；
+4. **建反代**：`CreateProxy` → `127.0.0.1:<listen端口>`，**`todomain=$http_host` 保留访客原始 Host**——分发引擎靠 Host 匹配域名池与 campaign，这是整条链最关键的一个参数。
+
+**漂移检测**：定时器每 5 分钟核对已上线绑定的宝塔站点行与 vhost 文件；面板侧被删 → 标「绑定丢失」，点「部署」一键重建。
+
+**运行配置**（全部存 `site_config`，后台可视化改，重启不丢）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `bt_api_url` | `http://127.0.0.1:36536` | 面板地址（跨机部署填面板实际可达地址） |
+| `bt_api_token` | 空 | 面板 API token（md5(request_time+token) 签名） |
+| `bt_auto_provision` | `0` | `1`=新增/批量导入域名时自动排队部署 |
+| `bt_site_db` | `/www/server/panel/data/db/site.db` | 宝塔站点库（v13 分库；反查站点 id 用） |
+| `bt_cert_dir` | `/www/server/panel/vhost/cert` | 证书目录（磁盘幂等判据） |
+| `bt_vhost_dir` | `/www/server/panel/vhost/nginx` | vhost 目录（反代幂等判据） |
+
+**注意**：泛域名（`*.xxx`）不支持自动部署——宝塔建站点不接受 `*`，泛证书需 DNS-01 验证；请在宝塔手动处理。LE 速率限制按根域计（每根域每周 50 张证书），散域名池各算各的，正常投放规模无压力。签证书为同步调用（约 10~120 秒），部署在后台队列串行执行，不阻塞 HTTP 服务。
+
+**手工验证清单**（部署完一个域名后）：
+
+```bash
+# 1. 宝塔侧站点/证书/vhost 是否生成
+sqlite3 /www/server/panel/data/db/site.db "SELECT id,name,path FROM sites;"
+ls /www/server/panel/vhost/cert/<域名>/ /www/server/panel/vhost/nginx/<域名>.conf
+# 2. vhost 是否反代到本服务且保留 Host
+grep -n "proxy_pass\|proxy_set_header Host" /www/server/panel/vhost/nginx/<域名>.conf
+# 3. 全链实测（外部 DNS 生效后）
+curl -sI https://<域名>/ -H 'Host: <域名>' --resolve <域名>:443:127.0.0.1   # 应 302 到落地页
+curl -sk https://<域名>/ --resolve <域名>:443:127.0.0.1 -o /dev/null -w '%{http_code}\n'
+```
+
 ## 部署
 
 见 `nginx.conf.example`（反代 + 传 Host/国家头）和 `deploy/dispatch.service`（systemd）。

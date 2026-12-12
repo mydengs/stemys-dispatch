@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
+	"stemys/dispatch/internal/btapi"
 	"stemys/dispatch/internal/dispatch"
 	"stemys/dispatch/internal/sign"
 	"stemys/dispatch/internal/store"
@@ -38,6 +39,7 @@ type Admin struct {
 	secret string
 	mu     sync.RWMutex
 	sess   map[string]session
+	prov   *btapi.Provisioner // 宝塔同步（可为 nil = 未启用）
 }
 
 func New(db *store.DB, secret string) *Admin {
@@ -46,6 +48,9 @@ func New(db *store.DB, secret string) *Admin {
 	go a.gcSessions()
 	return a
 }
+
+// SetProvisioner 注入宝塔部署编排器（main 启动时调用；不调用则后台宝塔页只读展示）。
+func (a *Admin) SetProvisioner(p *btapi.Provisioner) { a.prov = p }
 
 func (a *Admin) ensureDefaultAdmin() {
 	n, err := a.db.CountAdmins()
@@ -182,6 +187,12 @@ func (a *Admin) Handler() http.Handler {
 	mux.Handle("/admin/settings/carrier", a.auth(http.HandlerFunc(a.settingsCarrier)))
 	mux.Handle("/admin/settings/geo", a.auth(http.HandlerFunc(a.settingsGeo)))
 	mux.Handle("/admin/settings/password", a.auth(http.HandlerFunc(a.settingsPassword)))
+	mux.Handle("/admin/bt", a.auth(http.HandlerFunc(a.btPage)))
+	mux.Handle("/admin/bt/save", a.auth(http.HandlerFunc(a.btSave)))
+	mux.Handle("/admin/bt/test", a.auth(http.HandlerFunc(a.btTest)))
+	mux.Handle("/admin/bt/provision", a.auth(http.HandlerFunc(a.btProvision)))
+	mux.Handle("/admin/bt/retry-all", a.auth(http.HandlerFunc(a.btRetryAll)))
+	mux.Handle("/admin/bt/delete", a.auth(http.HandlerFunc(a.btDelete)))
 	return mux
 }
 
@@ -310,6 +321,10 @@ func (a *Admin) domainsSave(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin/domains?ok=保存失败:"+err.Error(), http.StatusFound)
 		return
 	}
+	// 新增域名 + 宝塔自动部署开启 → 排队自动建站/签证书/反代（泛域名跳过）
+	if id == 0 && a.prov != nil && a.prov.AutoEnabled() && !strings.HasPrefix(d.Host, "*.") {
+		a.prov.Trigger(d.Host)
+	}
 	http.Redirect(w, r, "/admin/domains?ok=已保存", http.StatusFound)
 }
 
@@ -328,6 +343,7 @@ func (a *Admin) domainsBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	defaultCampaign := strings.TrimSpace(r.FormValue("campaign"))
 	added, skipped := 0, 0
+	var addedHosts []string
 	for _, line := range strings.Split(r.FormValue("hosts"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -355,6 +371,13 @@ func (a *Admin) domainsBulk(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		added++
+		addedHosts = append(addedHosts, host)
+	}
+	// 宝塔自动部署开启 → 新增域名逐个排队部署（泛域名在 Trigger 内跳过）
+	if a.prov != nil && a.prov.AutoEnabled() {
+		for _, h := range addedHosts {
+			a.prov.Trigger(h)
+		}
 	}
 	http.Redirect(w, r, "/admin/domains?ok=批量导入完成：新增 "+strconv.Itoa(added)+" 个，跳过 "+strconv.Itoa(skipped)+" 个", http.StatusFound)
 }
@@ -674,6 +697,148 @@ func (a *Admin) settingsPassword(w http.ResponseWriter, r *http.Request) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte(nw), bcrypt.DefaultCost)
 	_ = a.db.SetAdminPassword(adm.ID, string(hash))
 	http.Redirect(w, r, "/admin/settings?ok=密码已修改", http.StatusFound)
+}
+
+// ---- 宝塔同步 ----
+
+// btRow 后台宝塔页一行：域名池条目 + 对应绑定状态（或孤立绑定）。
+type btRow struct {
+	Host     string
+	Campaign string
+	Stale    bool // 域名池中已删除、仅存绑定记录
+	Binding  *store.BTBinding
+	StatusZH string
+}
+
+func (a *Admin) btPage(w http.ResponseWriter, r *http.Request) {
+	s, _ := a.current(r)
+	bindings, _ := a.db.ListBTBindings()
+	bmap := map[string]store.BTBinding{}
+	for _, b := range bindings {
+		bmap[b.Host] = b
+	}
+	doms, _ := a.db.ListDomains()
+	inPool := map[string]bool{}
+	var rows []btRow
+	for _, d := range doms {
+		inPool[d.Host] = true
+		row := btRow{Host: d.Host, Campaign: d.Campaign}
+		if b, ok := bmap[d.Host]; ok {
+			row.Binding = &b
+			row.StatusZH = btapi.StatusZH(b.Status)
+		}
+		rows = append(rows, row)
+	}
+	for i := range bindings {
+		b := &bindings[i]
+		if !inPool[b.Host] {
+			rows = append(rows, btRow{Host: b.Host, Stale: true, Binding: b, StatusZH: btapi.StatusZH(b.Status)})
+		}
+	}
+	page := map[string]any{
+		"List":     rows,
+		"APIURL":   a.db.GetConfig("bt_api_url", "http://127.0.0.1:36536"),
+		"APIToken": a.db.GetConfig("bt_api_token", ""),
+		"Auto":     a.db.GetConfig("bt_auto_provision", "0") == "1",
+		"SiteDB":   a.db.GetConfig("bt_site_db", "/www/server/panel/data/db/site.db"),
+		"CertDir":  a.db.GetConfig("bt_cert_dir", "/www/server/panel/vhost/cert"),
+		"VhostDir": a.db.GetConfig("bt_vhost_dir", "/www/server/panel/vhost/nginx"),
+		"ProxyURL": "",
+		"ProvOn":   a.prov != nil,
+	}
+	if a.prov != nil {
+		page["ProxyURL"] = a.prov.ProxyURL
+	}
+	a.render(w, "bt.html", view{Title: "宝塔同步", Admin: s.username, Flash: r.URL.Query().Get("ok"), Page: page})
+}
+
+// btSave 保存宝塔 API 对接配置（全部存 site_config，即时生效）。
+func (a *Admin) btSave(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, "/admin/bt", http.StatusFound)
+		return
+	}
+	url := strings.TrimSpace(r.FormValue("bt_api_url"))
+	if url == "" {
+		url = "http://127.0.0.1:36536"
+	}
+	_ = a.db.SetConfig("bt_api_url", url)
+	_ = a.db.SetConfig("bt_api_token", strings.TrimSpace(r.FormValue("bt_api_token")))
+	auto := "0"
+	if r.FormValue("bt_auto_provision") == "on" {
+		auto = "1"
+	}
+	_ = a.db.SetConfig("bt_auto_provision", auto)
+	for key, def := range map[string]string{
+		"bt_site_db":   "/www/server/panel/data/db/site.db",
+		"bt_cert_dir":  "/www/server/panel/vhost/cert",
+		"bt_vhost_dir": "/www/server/panel/vhost/nginx",
+	} {
+		v := strings.TrimSpace(r.FormValue(key))
+		if v == "" {
+			v = def
+		}
+		_ = a.db.SetConfig(key, v)
+	}
+	http.Redirect(w, r, "/admin/bt?ok=宝塔配置已保存", http.StatusFound)
+}
+
+func (a *Admin) btTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, "/admin/bt", http.StatusFound)
+		return
+	}
+	if a.prov == nil {
+		http.Redirect(w, r, "/admin/bt?ok=服务未注入部署器（检查 main 装配）", http.StatusFound)
+		return
+	}
+	if err := a.prov.Test(); err != nil {
+		http.Redirect(w, r, "/admin/bt?ok=连接失败: "+err.Error(), http.StatusFound)
+		return
+	}
+	http.Redirect(w, r, "/admin/bt?ok=连接成功：API 鉴权通过", http.StatusFound)
+}
+
+func (a *Admin) btProvision(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, "/admin/bt", http.StatusFound)
+		return
+	}
+	host := strings.ToLower(strings.TrimSpace(r.FormValue("host")))
+	if host == "" {
+		http.Redirect(w, r, "/admin/bt?ok=域名为空", http.StatusFound)
+		return
+	}
+	if a.prov == nil {
+		http.Redirect(w, r, "/admin/bt?ok=服务未注入部署器", http.StatusFound)
+		return
+	}
+	// 手动触发清零重试计数（失败封顶后仍可手动重来）
+	if b, _ := a.db.GetBTBinding(host); b != nil && b.Retries > 0 {
+		b.Retries = 0
+		_ = a.db.SaveBTBinding(b)
+	}
+	a.prov.Trigger(host)
+	http.Redirect(w, r, "/admin/bt?ok=已加入部署队列: "+host+"（签证书约需1-2分钟，稍后刷新看状态）", http.StatusFound)
+}
+
+func (a *Admin) btRetryAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Redirect(w, r, "/admin/bt", http.StatusFound)
+		return
+	}
+	if a.prov == nil {
+		http.Redirect(w, r, "/admin/bt?ok=服务未注入部署器", http.StatusFound)
+		return
+	}
+	a.prov.RetryPending()
+	http.Redirect(w, r, "/admin/bt?ok=已触发全部未完成绑定的重试", http.StatusFound)
+}
+
+func (a *Admin) btDelete(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
+	_ = a.db.DeleteBTBinding(id)
+	http.Redirect(w, r, "/admin/bt?ok=绑定记录已删除（宝塔侧站点保留）", http.StatusFound)
 }
 
 // ---- 工具 ----

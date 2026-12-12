@@ -125,6 +125,21 @@ type Admin struct {
 	PassHash string
 }
 
+// BTBinding 一个入口域名在宝塔面板侧的部署绑定状态。
+// Status: pending|dns|site|cert|proxy|ok|failed|lost（中文标签见 btapi.StatusZH）。
+type BTBinding struct {
+	ID        int64
+	Host      string
+	SiteID    int64
+	SitePath  string
+	Status    string
+	CertOK    bool
+	ProxyOK   bool
+	Retries   int
+	LastError string
+	Updated   time.Time
+}
+
 // ---- 打开 & 迁移 ----
 
 func Open(path string) (*DB, error) {
@@ -200,6 +215,18 @@ CREATE TABLE IF NOT EXISTS admins (
 CREATE TABLE IF NOT EXISTS site_config (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS bt_bindings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  host TEXT NOT NULL UNIQUE,
+  site_id INTEGER NOT NULL DEFAULT 0,
+  site_path TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending',
+  cert_ok INTEGER NOT NULL DEFAULT 0,
+  proxy_ok INTEGER NOT NULL DEFAULT 0,
+  retries INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  updated TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 `)
 	if err != nil {
@@ -563,4 +590,85 @@ func (d *DB) SetConfig(key, value string) error {
 	_, err := d.Exec(`INSERT INTO site_config(key,value) VALUES(?,?)
 		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
 	return err
+}
+
+// ---- BTBinding（宝塔部署绑定状态） ----
+
+func scanBTBinding(rows *sql.Rows) (BTBinding, error) {
+	var x BTBinding
+	var certOK, proxyOK int
+	err := rows.Scan(&x.ID, &x.Host, &x.SiteID, &x.SitePath, &x.Status, &certOK, &proxyOK, &x.Retries, &x.LastError, &x.Updated)
+	x.CertOK, x.ProxyOK = certOK == 1, proxyOK == 1
+	return x, err
+}
+
+const btBindingCols = `id,host,site_id,site_path,status,cert_ok,proxy_ok,retries,last_error,updated`
+
+func (d *DB) ListBTBindings() ([]BTBinding, error) {
+	rows, err := d.Query(`SELECT ` + btBindingCols + ` FROM bt_bindings ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []BTBinding
+	for rows.Next() {
+		x, err := scanBTBinding(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// GetBTBinding 按域名取绑定，missing 返回 nil。
+func (d *DB) GetBTBinding(host string) (*BTBinding, error) {
+	rows, err := d.Query(`SELECT `+btBindingCols+` FROM bt_bindings WHERE host=?`, host)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	x, err := scanBTBinding(rows)
+	if err != nil {
+		return nil, err
+	}
+	return &x, rows.Err()
+}
+
+// SaveBTBinding 新建或全量更新一个绑定（按 host 唯一）。
+func (d *DB) SaveBTBinding(x *BTBinding) error {
+	if x.ID == 0 {
+		res, err := d.Exec(`INSERT INTO bt_bindings(host,site_id,site_path,status,cert_ok,proxy_ok,retries,last_error)
+			VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(host) DO UPDATE SET site_id=excluded.site_id, site_path=excluded.site_path,
+			  status=excluded.status, cert_ok=excluded.cert_ok, proxy_ok=excluded.proxy_ok,
+			  retries=excluded.retries, last_error=excluded.last_error, updated=CURRENT_TIMESTAMP`,
+			x.Host, x.SiteID, x.SitePath, x.Status, b2i(x.CertOK), b2i(x.ProxyOK), x.Retries, x.LastError)
+		if err != nil {
+			return err
+		}
+		x.ID, _ = res.LastInsertId()
+		return nil
+	}
+	_, err := d.Exec(`UPDATE bt_bindings SET site_id=?,site_path=?,status=?,cert_ok=?,proxy_ok=?,retries=?,last_error=?,updated=CURRENT_TIMESTAMP WHERE id=?`,
+		x.SiteID, x.SitePath, x.Status, b2i(x.CertOK), b2i(x.ProxyOK), x.Retries, x.LastError, x.ID)
+	return err
+}
+
+func (d *DB) DeleteBTBinding(id int64) error {
+	_, err := d.Exec(`DELETE FROM bt_bindings WHERE id=?`, id)
+	return err
+}
+
+func b2i(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
