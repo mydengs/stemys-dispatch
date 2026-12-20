@@ -80,9 +80,9 @@ func detectBot(ua, referer string) bool {
 }
 
 // ---- 地域识别 ----
-// 优先读 CDN/nginx 注入的国家头（Cloudflare 用 CF-IPCountry，nginx geoip 用 X-Country-Code）。
-// 无头时用 DefaultCountry 兜底（后台 site_config.default_country 可设，如 CN）；
-// 未设置保持 ZZ（兼容 Cloudflare/geoip 部署，行为不变）。
+// 优先级：CDN/nginx 注入的国家头（Cloudflare 用 CF-IPCountry，nginx geoip 用 X-Country-Code）
+// → 启用了 ip138 API 时按访客 IP 查询归属地 → DefaultCountry 兜底（后台 site_config.default_country）
+// → ZZ（未知）。未配置 ip138 且无头时行为与旧版一致。
 var defaultCountry atomic.Value // string
 
 func SetDefaultCountry(cc string) { defaultCountry.Store(strings.ToUpper(strings.TrimSpace(cc))) }
@@ -99,6 +99,9 @@ func detectCountry(r *http.Request) string {
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
 			return strings.ToUpper(v)
 		}
+	}
+	if cc := geoCountry(r); cc != "" {
+		return cc
 	}
 	if cc := GetDefaultCountry(); cc != "" {
 		return cc

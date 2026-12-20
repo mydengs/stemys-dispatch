@@ -19,7 +19,7 @@
 |------|------|
 | 多域名承接 | 后台登记域名，每个域名绑定一个 `campaign`；访客经该域名进来只用对应 campaign 的落地页分流 |
 | 渠道分流 | 优先读 `utm_source`；否则按 UA/Referer 识别 微信 / QQ / 抖音 / 直连 |
-| 地域分流 | 读 `CF-IPCountry` / `X-Country-Code` 等 CDN/nginx 注入的国家码；无注头时用后台「设置→地域兜底」`default_country` 兜底（两者都没有 = ZZ——注意：此时任何国家定向都会对所有人静默不命中） |
+| 地域分流 | 优先级：`CF-IPCountry` / `X-Country-Code` 等 CDN/nginx 注入的国家码 → 启用了 ip138 API 时按访客 IP 查归属地（带缓存）→ 后台「设置→地域兜底」`default_country` → ZZ。头存在时不查 API；三者都没有 = ZZ（任何国家定向都会对所有人静默不命中） |
 | 设备分流 | mobile / tablet / desktop |
 | 规则匹配 | campaign + 设备 + 国家 + 渠道，`priority` 高者优先，同级 `weight` 权重随机（可做 A/B）；campaign 在落地页表单里是**下拉选择**（选项实时从域名池生成、标注代表域名，防手滑打错；旧值/池外值有「当前值」兜底选项不会被覆盖） |
 | 泛域名落地 | 落地地址可直接填 URL，也可写泛域名根（`a.b.com` / `*.a.b.com`）+ 路径；前缀支持两种模式：**每次访问随机**（每个访客拿到不同的 `随机字母数字.a.b.com`）或固定前缀（🎲 一键生成） |
@@ -129,6 +129,21 @@ mkdir -p devdata
 - 相关接口：`GET /captcha/challenge`（拿 id）、`POST /captcha/verify`（校验发 cookie）。
 - 说明：这是「拖到底」式的轻量人机验证，能挡掉大部分无头脚本/爬虫；若对抗更强的自动化，可后续接入点选/拼图/极验等。
 
+## 地域识别（ip138 API，可选）
+
+访客国家判定顺序：
+
+1. 请求头 `CF-IPCountry` / `X-Country-Code` / `X-Geo-Country` / `X-Country`（CDN 或 nginx geoip 注入）——有值即用，不调用 API
+2. 启用 ip138 时，用访客 IP 调 `https://api.ipshudi.com/ipdata/`（默认，国内优化；失败回落 `https://api.ip138.com/ipdata/`），请求头带 `token`
+3. 后台「设置 → 地域识别」的默认国家码 `default_country`
+4. 仍无 → `ZZ`
+
+ip138 返回中文归属地（国家/省/市/区县/运营商），程序把中文国名映射为 ISO 国家码（如 中国→CN、美国→US、中国香港→HK）后再参与 `offer.Country` 匹配。
+
+- **配置方式**：后台「设置 → 地域识别」填 token 并勾选启用，保存立即生效、重启自动加载（存 `site_config`）；也可在 `config.json` 写 `ip138_token`（仅在 `site_config` 尚未保存过 token 时作为初始值播种）。`ip138_endpoint` 留空用默认线路，`ip138_ttl_hours`（默认 24）为单 IP 缓存时长，`ip138_timeout_ms`（默认 1500）为单次上游超时。
+- **性能保护**：带 TTL 内存缓存（上限 5 万条）+ 同 IP 并发请求去重（singleflight）；私有/回环 IP 不查；API 失败/超时直接降级到 `default_country` / `ZZ`，不阻塞入口。
+- **说明**：ip138 的 `oid`/`mid` 仅用于前端 JSONP 的 `sign` 方式；服务端用请求头 `token` 方式，不需要 `oid`/`mid`。token 属于密钥，不要提交到仓库。
+
 ## 防采集伪装（decoy）
 
 针对厂商安全爬虫/探测（QQ/微信安全中心、微信分享链接卡片预览、UC、vivo/三星/苹果等自带浏览器的「秒开」预取与安全检测）与通用爬虫，四层判定：
@@ -227,7 +242,7 @@ curl -sk https://<域名>/ --resolve <域名>:443:127.0.0.1 -o /dev/null -w '%{h
 - **源码编译路线**：需 Go ≥ 1.26（`go.mod` 已声明，旧 Go 配 `GOTOOLCHAIN=auto` 会自动拉工具链）；`make build` 即可。
 - **数据库**：SQLite（WAL）——`devdata/` 必须放**本地盘**，别放 NFS（WAL 锁不适用）；磁盘写入量很小，100 万点击约占几百 MB。备份用 `sqlite3 db ".backup file"` 或停服拷贝 `*.db`。
 - **端口与 TLS**：服务默认监听 `:8801`；对外跑 80/443 建议前面放 nginx（多入口域证书集中管理，`nginx.conf.example` 必须透传 `Host` + 真实客户端 IP，**IP 闸门依赖这个**）；或 systemd 单元自带 `CAP_NET_BIND_SERVICE` 可让服务直接绑低端口。HTTPS 本身由前置层解决。
-- **地域定向前置条件（重要，实测踩坑）**：程序判定访客国家**只看 HTTP 头、从不查 IP 库**。三选一，否则任何设了国家定向（如 CN）的落地页对所有人静默 404「暂无可用的落地页」：① 接 Cloudflare/CDN 注 `CF-IPCountry`；② nginx 装 geoip2 注 `X-Country-Code`（`nginx.conf.example` 有示例）；③ 后台「设置→地域兜底」填 `default_country=CN`——裸 nginx / 宝塔直连场景最省事，保存即生效、重启自动加载，且不依赖任何 nginx 配置。**宝塔面板额外注意**：反代「目标URL」端口必须与服务 `listen` 一致（默认 8801；填错端口=整机 502）；若手工往站点 conf 注头，`proxy_set_header` 必须写进反代 location 内部（location 一旦自带一组，nginx 会丢弃 server 层全部定义），且面板任何一次保存都会按面板数据库整体重写 PROXY-CONF 块、手工加的行会被抹掉——所以优先用后台地域兜底。
+- **地域定向前置条件（重要，实测踩坑）**：程序判定访客国家按「HTTP 头 → ip138 API（若启用）→ 后台地域兜底 → ZZ」顺序，四选一即可，否则任何设了国家定向（如 CN）的落地页对所有人静默 404「暂无可用的落地页」：① 接 Cloudflare/CDN 注 `CF-IPCountry`；② nginx 装 geoip2 注 `X-Country-Code`（`nginx.conf.example` 有示例）；③ 后台「设置→地域识别」启用 ip138 API 并填 token（按访客 IP 查询，中文国名自动映射 ISO 国家码，带内存缓存/并发去重/超时降级，接口默认 `https://api.ipshudi.com/ipdata/` 失败回落 `https://api.ip138.com/ipdata/`）；④ 后台「设置→地域兜底」填 `default_country=CN`——裸 nginx / 宝塔直连场景最省事，保存即生效、重启自动加载，且不依赖任何 nginx 配置。**宝塔面板额外注意**：反代「目标URL」端口必须与服务 `listen` 一致（默认 8801；填错端口=整机 502）；若手工往站点 conf 注头，`proxy_set_header` 必须写进反代 location 内部（location 一旦自带一组，nginx 会丢弃 server 层全部定义），且面板任何一次保存都会按面板数据库整体重写 PROXY-CONF 块、手工加的行会被抹掉——所以优先用后台地域兜底或 ip138。
 - **防火墙**：只放行 80/443（给 nginx）即可，8801 可只对内；直跑 8801 记得 `ufw allow 8801/tcp` 之类放行。
 - **时钟**：签名 token（通行 cookie / 分享链接 / 落地有效期）全部依赖系统时间正确，务必开 NTP。
 - **IPv6**：黑/白名单与判定链已支持 IPv6 CIDR，VPS 有 IPv6 建议开启（运营商 IPv6 访客比例很高）。

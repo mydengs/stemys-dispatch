@@ -3,5 +3,9 @@
   "dbpath": "devdata/data.db",
   "secret": "CHANGE_TO_A_LONG_RANDOM_STRING openssl rand -hex 32",
   "fallback_url": "",
-  "disable_captcha": false
+  "disable_captcha": false,
+  "ip138_token": "",
+  "ip138_endpoint": "",
+  "ip138_ttl_hours": 24,
+  "ip138_timeout_ms": 1500
 }

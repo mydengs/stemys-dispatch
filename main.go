@@ -29,6 +29,13 @@ type Config struct {
 	Secret         string `json:"secret"`
 	FallbackURL    string `json:"fallback_url"`    // 无匹配 offer 时的兜底跳转
 	DisableCaptcha bool   `json:"disable_captcha"` // true = 关闭入口滑块人机验证
+
+	// ip138 IP 归属地查询（可选）。config.json 里的值只在 site_config 尚未保存时作为初始值写入；
+	// 之后以后台「设置 → 地域」里保存的配置为准。
+	IP138Token     string `json:"ip138_token"`
+	IP138Endpoint  string `json:"ip138_endpoint"`
+	IP138TTLHours  int    `json:"ip138_ttl_hours"`
+	IP138TimeoutMS int    `json:"ip138_timeout_ms"`
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -65,6 +72,21 @@ func main() {
 		dispatch.SetDefaultCountry(cc)
 		log.Printf("[config] 地域兜底 default_country=%s（无国家注头时按此判定）", cc)
 	}
+	// ip138 归属地查询：首次启动用 config.json 的 ip138_token 播种到 site_config，之后以后台设置为准
+	if cfg.IP138Token != "" && db.GetConfig("ip138_token", "") == "" {
+		_ = db.SetConfig("ip138_token", cfg.IP138Token)
+		_ = db.SetConfig("ip138_enabled", "1")
+		if cfg.IP138Endpoint != "" {
+			_ = db.SetConfig("ip138_endpoint", cfg.IP138Endpoint)
+		}
+		if cfg.IP138TTLHours > 0 {
+			_ = db.SetConfig("ip138_ttl_hours", strconv.Itoa(cfg.IP138TTLHours))
+		}
+		if cfg.IP138TimeoutMS > 0 {
+			_ = db.SetConfig("ip138_timeout_ms", strconv.Itoa(cfg.IP138TimeoutMS))
+		}
+	}
+	applyGeoIPFromDB(db)
 
 	ad := admin.New(db, cfg.Secret)
 	// 宝塔同步：域名登记后自动建站/签证书/反代（可选能力，配置在后台「宝塔同步」页，存 site_config）
@@ -105,6 +127,27 @@ func main() {
 	if err := srv.ListenAndServe(); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// applyGeoIPFromDB 按 site_config 里的 ip138 配置（token/endpoint/ttl/timeout）初始化或关闭归属地查询。
+func applyGeoIPFromDB(db *store.DB) {
+	token := strings.TrimSpace(db.GetConfig("ip138_token", ""))
+	if token == "" || db.GetConfig("ip138_enabled", "1") != "1" {
+		dispatch.ConfigureGeoIP("", "", 0, 0)
+		log.Printf("[geo] ip138 未启用（无头时按 default_country / ZZ 判定）")
+		return
+	}
+	ttlH, _ := strconv.Atoi(strings.TrimSpace(db.GetConfig("ip138_ttl_hours", "24")))
+	if ttlH <= 0 {
+		ttlH = 24
+	}
+	timeoutMS, _ := strconv.Atoi(strings.TrimSpace(db.GetConfig("ip138_timeout_ms", "1500")))
+	if timeoutMS <= 0 {
+		timeoutMS = 1500
+	}
+	endpoint := strings.TrimSpace(db.GetConfig("ip138_endpoint", ""))
+	dispatch.ConfigureGeoIP(token, endpoint, time.Duration(ttlH)*time.Hour, time.Duration(timeoutMS)*time.Millisecond)
+	log.Printf("[geo] ip138 已启用（endpoint=%q, cache=%dh, timeout=%dms）", endpoint, ttlH, timeoutMS)
 }
 
 // proxyURLFor 从监听地址提取 dispatch 的可达反代目标（宝塔 CreateProxy 的 proxysite）。

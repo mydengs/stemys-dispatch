@@ -55,11 +55,23 @@
 </div>
 
 <div class="form" style="max-width:720px;margin-top:22px">
-  <h2 style="margin-top:0">地域兜底（无国家注头时的访客国家）</h2>
+  <h2 style="margin-top:0">地域识别（访客国家 / ip138 API 归属地）</h2>
   <form method="post" action="/admin/settings/geo">
     <div class="field"><label>默认国家码（两位字母，如 CN；留空 = 未知 ZZ）</label><input type="text" name="default_country" maxlength="2" value="{{$p.DefaultCountry}}" placeholder="CN"></div>
-    <div class="muted" style="font-size:12px;margin-bottom:10px">访客国家<b>只</b>来自请求头（CF-IPCountry / X-Country-Code 等，由 Cloudflare 或 nginx geoip 注入）——本程序不查 IP。没接 CDN 也没配 geoip 时，所有人都会被当成 ZZ，此时<b>任何设了国家定向的落地页会对全体访客静默 404「暂无可用的落地页」</b>。国内投放的裸 nginx/宝塔部署在这里填 CN 即可兜底；已注头的部署留空，行为不变。保存立即生效，重启自动加载。</div>
-    <button class="btn" type="submit">保存地域兜底</button>
+    <div class="muted" style="font-size:12px;margin-bottom:14px">
+      访客国家判定顺序：① 请求头（CF-IPCountry / X-Country-Code 等，由 Cloudflare 或 nginx geoip 注入）→
+      ② 启用 ip138 时按访客 IP 调 API 查归属地（中文国名自动映射为 ISO 国家码，带内存缓存与并发去重）→
+      ③ 上面的默认国家码兜底 → ④ ZZ。请求头存在时不会调用 API，不消耗额度。
+    </div>
+    <div class="field chk" style="margin-bottom:12px">
+      <input type="checkbox" name="ip138_enabled" {{if $p.IP138Enabled}}checked{{end}}>
+      <label style="margin:0">启用 ip138 API 归属地查询</label>
+    </div>
+    <div class="field"><label>ip138 token（请求头 token 方式）</label><input type="text" name="ip138_token" value="{{$p.IP138Token}}" autocomplete="off" placeholder="购买服务后提供"></div>
+    <div class="field"><label>接口地址（留空 = 默认 https://api.ipshudi.com/ipdata/，失败自动回落 https://api.ip138.com/ipdata/）</label><input type="text" name="ip138_endpoint" value="{{$p.IP138Endpoint}}" placeholder="https://api.ipshudi.com/ipdata/"></div>
+    <div class="field"><label>缓存时长（小时，同一 IP 在此时长内不重复调用 API）</label><input type="number" name="ip138_ttl_hours" min="1" max="720" value="{{$p.IP138TTLHours}}"></div>
+    <div class="field"><label>单次 API 请求超时（毫秒）</label><input type="number" name="ip138_timeout_ms" min="200" max="5000" value="{{$p.IP138TimeoutMS}}"></div>
+    <button class="btn" type="submit">保存地域设置</button>
   </form>
 </div>
 

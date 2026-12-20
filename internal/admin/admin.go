@@ -606,6 +606,11 @@ func (a *Admin) settings(w http.ResponseWriter, r *http.Request) {
 			"CarrierCidrs":   a.db.GetConfig("carrier_cidrs", ""),
 			"CarrierOpts":    carrierGateOptions,
 			"DefaultCountry": a.db.GetConfig("default_country", ""),
+			"IP138Enabled":   a.db.GetConfig("ip138_enabled", "0") == "1",
+			"IP138Token":     a.db.GetConfig("ip138_token", ""),
+			"IP138Endpoint":  a.db.GetConfig("ip138_endpoint", ""),
+			"IP138TTLHours":  a.db.GetConfig("ip138_ttl_hours", "24"),
+			"IP138TimeoutMS": a.db.GetConfig("ip138_timeout_ms", "1500"),
 		}})
 }
 
@@ -651,8 +656,7 @@ func (a *Admin) settingsCarrier(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/settings?ok=网络类型闸门已保存", http.StatusFound)
 }
 
-// settingsGeo 保存地域兜底（default_country）：无 CDN/geoip 注头时的国家判定。
-// 空 = 恢复 ZZ 行为（依赖注头的部署方式）。
+// settingsGeo 保存地域设置：default_country 兜底 + ip138 API 归属地查询配置（立即生效）。
 func (a *Admin) settingsGeo(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Redirect(w, r, "/admin/settings", http.StatusFound)
@@ -665,7 +669,33 @@ func (a *Admin) settingsGeo(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = a.db.SetConfig("default_country", cc)
 	dispatch.SetDefaultCountry(cc)
-	http.Redirect(w, r, "/admin/settings?ok=地域兜底已保存（立即生效）", http.StatusFound)
+
+	enabled := r.FormValue("ip138_enabled") == "on"
+	token := strings.TrimSpace(r.FormValue("ip138_token"))
+	endpoint := strings.TrimSpace(r.FormValue("ip138_endpoint"))
+	ttlH, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("ip138_ttl_hours")))
+	if ttlH <= 0 {
+		ttlH = 24
+	}
+	timeoutMS, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("ip138_timeout_ms")))
+	if timeoutMS <= 0 {
+		timeoutMS = 1500
+	}
+	en := "0"
+	if enabled {
+		en = "1"
+	}
+	_ = a.db.SetConfig("ip138_enabled", en)
+	_ = a.db.SetConfig("ip138_token", token)
+	_ = a.db.SetConfig("ip138_endpoint", endpoint)
+	_ = a.db.SetConfig("ip138_ttl_hours", strconv.Itoa(ttlH))
+	_ = a.db.SetConfig("ip138_timeout_ms", strconv.Itoa(timeoutMS))
+	if enabled && token != "" {
+		dispatch.ConfigureGeoIP(token, endpoint, time.Duration(ttlH)*time.Hour, time.Duration(timeoutMS)*time.Millisecond)
+	} else {
+		dispatch.ConfigureGeoIP("", "", 0, 0)
+	}
+	http.Redirect(w, r, "/admin/settings?ok=地域设置已保存（立即生效）", http.StatusFound)
 }
 
 func isAlpha2(s string) bool {
