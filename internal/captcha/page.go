@@ -89,7 +89,7 @@ body{
     </div>
   </div>
 
-  <div class="action-hint"><span class="hl">请慢速滑动</span><span class="rest">完成验证再松手</span></div>
+  <div class="action-hint"><span class="hl">请慢速滑动</span><span class="rest">到右端完成验证</span></div>
 
   <div class="slider" id="slider">
     <div class="fill" id="fill"></div>
