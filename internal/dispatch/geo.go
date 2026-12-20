@@ -26,17 +26,13 @@ func ConfigureGeoIP(token, endpoint string, ttl, timeout time.Duration) {
 	geoResolver = geoip.New(token, endpoint, ttl, timeout)
 }
 
-// geoCountry 用访客 IP 查 ip138 归属地并返回 ISO 国家码；未启用/查询失败/无法识别返回空。
-func geoCountry(r *http.Request) string {
+// geoLookup 用访客 IP 查 ip138 归属地；未启用/查询失败返回 false。
+func geoLookup(r *http.Request) (geoip.Result, bool) {
 	geoMu.RLock()
 	res := geoResolver
 	geoMu.RUnlock()
 	if res == nil {
-		return ""
+		return geoip.Result{}, false
 	}
-	out, ok := res.Lookup(clientIP(r))
-	if !ok {
-		return ""
-	}
-	return out.CountryCode
+	return res.Lookup(clientIP(r))
 }

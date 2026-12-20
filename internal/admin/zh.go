@@ -57,6 +57,43 @@ var countryOptions = []Opt{
 	{"ZZ", "未知地区"},
 }
 
+// provinceOptions 中国大陆省级行政区（短名，与 ip138 返回的「省份」字段一致；港澳台走国家选项）。
+// 仅在「国家 / 地区 = 中国大陆」时可勾选；* = 全部地区（不细分）。
+var provinceOptions = []Opt{
+	{"*", "全部地区"},
+	{"北京", "北京"},
+	{"天津", "天津"},
+	{"河北", "河北"},
+	{"山西", "山西"},
+	{"内蒙古", "内蒙古"},
+	{"辽宁", "辽宁"},
+	{"吉林", "吉林"},
+	{"黑龙江", "黑龙江"},
+	{"上海", "上海"},
+	{"江苏", "江苏"},
+	{"浙江", "浙江"},
+	{"安徽", "安徽"},
+	{"福建", "福建"},
+	{"江西", "江西"},
+	{"山东", "山东"},
+	{"河南", "河南"},
+	{"湖北", "湖北"},
+	{"湖南", "湖南"},
+	{"广东", "广东"},
+	{"广西", "广西"},
+	{"海南", "海南"},
+	{"重庆", "重庆"},
+	{"四川", "四川"},
+	{"贵州", "贵州"},
+	{"云南", "云南"},
+	{"西藏", "西藏"},
+	{"陕西", "陕西"},
+	{"甘肃", "甘肃"},
+	{"青海", "青海"},
+	{"宁夏", "宁夏"},
+	{"新疆", "新疆"},
+}
+
 var channelOptions = []Opt{
 	{"*", "不限渠道"},
 	{"wechat", "微信"},
@@ -72,9 +109,10 @@ var channelOptions = []Opt{
 }
 
 var (
-	deviceLabels  = toMap(deviceOptions)
-	countryLabels = toMap(countryOptions)
-	channelLabels = toMap(channelOptions)
+	deviceLabels   = toMap(deviceOptions)
+	countryLabels  = toMap(countryOptions)
+	provinceLabels = toMap(provinceOptions)
+	channelLabels  = toMap(channelOptions)
 )
 
 // carrierGateOptions 网络类型闸门的三种模式。
@@ -180,6 +218,16 @@ func listLabelZH(v string, dict map[string]string) string {
 }
 
 func countryLabelZH(v string) string { return listLabelZH(v, countryLabels) }
+
+// provinceLabelZH 省份列表中文显示；空或 * 显示「全部地区」。
+func provinceLabelZH(v string) string {
+	v = trimAll(v)
+	if v == "" || v == "*" {
+		return "全部地区"
+	}
+	return listLabelZH(v, provinceLabels)
+}
+
 func channelLabelZH(v string) string {
 	s := listLabelZH(v, channelLabels)
 	if s == "不限" {

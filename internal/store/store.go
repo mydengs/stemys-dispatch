@@ -31,6 +31,7 @@ type Offer struct {
 	Campaign string
 	Device   string // any|mobile|desktop|tablet
 	Country  string // * 或逗号分隔国家码，如 CN,HK
+	Province string // * 或逗号分隔省份（如 贵州,四川）；* = 全部地区，仅国家为中国大陆时有意义
 	Channel  string // * 或逗号分隔渠道，如 wechat,douyin
 	Weight   int
 	Priority int
@@ -93,6 +94,7 @@ type Click struct {
 	OfferName string
 	Device    string
 	Country   string
+	Province  string
 	Channel   string
 	UTMSource string
 	UTMMedium string
@@ -172,6 +174,7 @@ CREATE TABLE IF NOT EXISTS offers (
   campaign TEXT NOT NULL DEFAULT '',
   device TEXT NOT NULL DEFAULT 'any',
   country TEXT NOT NULL DEFAULT '*',
+  province TEXT NOT NULL DEFAULT '*',
   channel TEXT NOT NULL DEFAULT '*',
   weight INTEGER NOT NULL DEFAULT 1,
   priority INTEGER NOT NULL DEFAULT 0,
@@ -188,7 +191,7 @@ CREATE TABLE IF NOT EXISTS clicks (
   ts TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   host TEXT, campaign TEXT,
   offer_id INTEGER, offer_name TEXT,
-  device TEXT, country TEXT, channel TEXT,
+  device TEXT, country TEXT, province TEXT, channel TEXT,
   utm_source TEXT, utm_medium TEXT,
   referer TEXT, ua TEXT, ip_hash TEXT,
   bot INTEGER NOT NULL DEFAULT 0,
@@ -241,6 +244,8 @@ CREATE TABLE IF NOT EXISTS bt_bindings (
 		"ALTER TABLE clicks ADD COLUMN landing TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE clicks ADD COLUMN ip_class TEXT NOT NULL DEFAULT ''",
 		"ALTER TABLE offers ADD COLUMN sticky_ttl INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE offers ADD COLUMN province TEXT NOT NULL DEFAULT '*'",
+		"ALTER TABLE clicks ADD COLUMN province TEXT NOT NULL DEFAULT ''",
 	} {
 		_, _ = d.Exec(col)
 	}
@@ -330,7 +335,7 @@ func (d *DB) DeleteDomain(id int64) error {
 // ---- Offer ----
 
 func (d *DB) ListOffers() ([]Offer, error) {
-	rows, err := d.Query(`SELECT id,name,url,campaign,device,country,channel,weight,priority,enabled,created,wildcard_base,sub_label,path,sub_mode,sticky_ttl FROM offers ORDER BY priority DESC, id`)
+	rows, err := d.Query(`SELECT id,name,url,campaign,device,country,province,channel,weight,priority,enabled,created,wildcard_base,sub_label,path,sub_mode,sticky_ttl FROM offers ORDER BY priority DESC, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -338,7 +343,7 @@ func (d *DB) ListOffers() ([]Offer, error) {
 	var out []Offer
 	for rows.Next() {
 		var x Offer
-		if err := rows.Scan(&x.ID, &x.Name, &x.URL, &x.Campaign, &x.Device, &x.Country, &x.Channel, &x.Weight, &x.Priority, &x.Enabled, &x.Created, &x.WildcardBase, &x.SubLabel, &x.Path, &x.SubMode, &x.StickyTTL); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &x.URL, &x.Campaign, &x.Device, &x.Country, &x.Province, &x.Channel, &x.Weight, &x.Priority, &x.Enabled, &x.Created, &x.WildcardBase, &x.SubLabel, &x.Path, &x.SubMode, &x.StickyTTL); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -348,8 +353,8 @@ func (d *DB) ListOffers() ([]Offer, error) {
 
 func (d *DB) GetOffer(id int64) (*Offer, error) {
 	var x Offer
-	err := d.QueryRow(`SELECT id,name,url,campaign,device,country,channel,weight,priority,enabled,created,wildcard_base,sub_label,path,sub_mode,sticky_ttl FROM offers WHERE id=?`, id).
-		Scan(&x.ID, &x.Name, &x.URL, &x.Campaign, &x.Device, &x.Country, &x.Channel, &x.Weight, &x.Priority, &x.Enabled, &x.Created, &x.WildcardBase, &x.SubLabel, &x.Path, &x.SubMode, &x.StickyTTL)
+	err := d.QueryRow(`SELECT id,name,url,campaign,device,country,province,channel,weight,priority,enabled,created,wildcard_base,sub_label,path,sub_mode,sticky_ttl FROM offers WHERE id=?`, id).
+		Scan(&x.ID, &x.Name, &x.URL, &x.Campaign, &x.Device, &x.Country, &x.Province, &x.Channel, &x.Weight, &x.Priority, &x.Enabled, &x.Created, &x.WildcardBase, &x.SubLabel, &x.Path, &x.SubMode, &x.StickyTTL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -361,8 +366,8 @@ func (d *DB) UpsertOffer(x *Offer) error {
 		if x.SubMode == "" {
 			x.SubMode = "fixed"
 		}
-		res, err := d.Exec(`INSERT INTO offers(name,url,campaign,device,country,channel,weight,priority,enabled,wildcard_base,sub_label,path,sub_mode,sticky_ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			x.Name, x.URL, x.Campaign, x.Device, x.Country, x.Channel, x.Weight, x.Priority, x.Enabled, x.WildcardBase, x.SubLabel, x.Path, x.SubMode, x.StickyTTL)
+		res, err := d.Exec(`INSERT INTO offers(name,url,campaign,device,country,province,channel,weight,priority,enabled,wildcard_base,sub_label,path,sub_mode,sticky_ttl) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			x.Name, x.URL, x.Campaign, x.Device, x.Country, x.Province, x.Channel, x.Weight, x.Priority, x.Enabled, x.WildcardBase, x.SubLabel, x.Path, x.SubMode, x.StickyTTL)
 		if err != nil {
 			return err
 		}
@@ -372,8 +377,8 @@ func (d *DB) UpsertOffer(x *Offer) error {
 	if x.SubMode == "" {
 		x.SubMode = "fixed"
 	}
-	_, err := d.Exec(`UPDATE offers SET name=?,url=?,campaign=?,device=?,country=?,channel=?,weight=?,priority=?,enabled=?,wildcard_base=?,sub_label=?,path=?,sub_mode=?,sticky_ttl=? WHERE id=?`,
-		x.Name, x.URL, x.Campaign, x.Device, x.Country, x.Channel, x.Weight, x.Priority, x.Enabled, x.WildcardBase, x.SubLabel, x.Path, x.SubMode, x.StickyTTL, x.ID)
+	_, err := d.Exec(`UPDATE offers SET name=?,url=?,campaign=?,device=?,country=?,province=?,channel=?,weight=?,priority=?,enabled=?,wildcard_base=?,sub_label=?,path=?,sub_mode=?,sticky_ttl=? WHERE id=?`,
+		x.Name, x.URL, x.Campaign, x.Device, x.Country, x.Province, x.Channel, x.Weight, x.Priority, x.Enabled, x.WildcardBase, x.SubLabel, x.Path, x.SubMode, x.StickyTTL, x.ID)
 	return err
 }
 
@@ -384,7 +389,7 @@ func (d *DB) DeleteOffer(id int64) error {
 
 // ActiveOffers 只取启用的，供分流引擎使用。
 func (d *DB) ActiveOffers() ([]Offer, error) {
-	rows, err := d.Query(`SELECT id,name,url,campaign,device,country,channel,weight,priority,enabled,created,wildcard_base,sub_label,path,sub_mode,sticky_ttl FROM offers WHERE enabled=1 ORDER BY priority DESC, id`)
+	rows, err := d.Query(`SELECT id,name,url,campaign,device,country,province,channel,weight,priority,enabled,created,wildcard_base,sub_label,path,sub_mode,sticky_ttl FROM offers WHERE enabled=1 ORDER BY priority DESC, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +397,7 @@ func (d *DB) ActiveOffers() ([]Offer, error) {
 	var out []Offer
 	for rows.Next() {
 		var x Offer
-		if err := rows.Scan(&x.ID, &x.Name, &x.URL, &x.Campaign, &x.Device, &x.Country, &x.Channel, &x.Weight, &x.Priority, &x.Enabled, &x.Created, &x.WildcardBase, &x.SubLabel, &x.Path, &x.SubMode, &x.StickyTTL); err != nil {
+		if err := rows.Scan(&x.ID, &x.Name, &x.URL, &x.Campaign, &x.Device, &x.Country, &x.Province, &x.Channel, &x.Weight, &x.Priority, &x.Enabled, &x.Created, &x.WildcardBase, &x.SubLabel, &x.Path, &x.SubMode, &x.StickyTTL); err != nil {
 			return nil, err
 		}
 		out = append(out, x)
@@ -403,9 +408,9 @@ func (d *DB) ActiveOffers() ([]Offer, error) {
 // ---- Click ----
 
 func (d *DB) InsertClick(c *Click) error {
-	res, err := d.Exec(`INSERT INTO clicks(host,campaign,offer_id,offer_name,device,country,channel,utm_source,utm_medium,referer,ua,ip_hash,bot,share_id,landing,ip_class)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		c.Host, c.Campaign, c.OfferID, c.OfferName, c.Device, c.Country, c.Channel,
+	res, err := d.Exec(`INSERT INTO clicks(host,campaign,offer_id,offer_name,device,country,province,channel,utm_source,utm_medium,referer,ua,ip_hash,bot,share_id,landing,ip_class)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.Host, c.Campaign, c.OfferID, c.OfferName, c.Device, c.Country, c.Province, c.Channel,
 		c.UTMSource, c.UTMMedium, c.Referer, c.UA, c.IPHash, c.Bot, c.ShareID, c.Landing, c.IPClass)
 	if err != nil {
 		return err
@@ -469,7 +474,7 @@ func (d *DB) StatsOverview(days int) (*StatsOverview, error) {
 }
 
 func (d *DB) RecentClicks(limit int) ([]Click, error) {
-	rows, err := d.Query(`SELECT id,ts,host,campaign,offer_id,offer_name,device,country,channel,utm_source,utm_medium,referer,ua,ip_hash,bot,share_id,landing,ip_class
+	rows, err := d.Query(`SELECT id,ts,host,campaign,offer_id,offer_name,device,country,province,channel,utm_source,utm_medium,referer,ua,ip_hash,bot,share_id,landing,ip_class
 		FROM clicks ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -478,7 +483,7 @@ func (d *DB) RecentClicks(limit int) ([]Click, error) {
 	var out []Click
 	for rows.Next() {
 		var c Click
-		if err := rows.Scan(&c.ID, &c.TS, &c.Host, &c.Campaign, &c.OfferID, &c.OfferName, &c.Device, &c.Country, &c.Channel, &c.UTMSource, &c.UTMMedium, &c.Referer, &c.UA, &c.IPHash, &c.Bot, &c.ShareID, &c.Landing, &c.IPClass); err != nil {
+		if err := rows.Scan(&c.ID, &c.TS, &c.Host, &c.Campaign, &c.OfferID, &c.OfferName, &c.Device, &c.Country, &c.Province, &c.Channel, &c.UTMSource, &c.UTMMedium, &c.Referer, &c.UA, &c.IPHash, &c.Bot, &c.ShareID, &c.Landing, &c.IPClass); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

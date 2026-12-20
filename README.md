@@ -19,9 +19,9 @@
 |------|------|
 | 多域名承接 | 后台登记域名，每个域名绑定一个 `campaign`；访客经该域名进来只用对应 campaign 的落地页分流 |
 | 渠道分流 | 优先读 `utm_source`；否则按 UA/Referer 识别 微信 / QQ / 抖音 / 直连 |
-| 地域分流 | 优先级：`CF-IPCountry` / `X-Country-Code` 等 CDN/nginx 注入的国家码 → 启用了 ip138 API 时按访客 IP 查归属地（带缓存）→ 后台「设置→地域兜底」`default_country` → ZZ。头存在时不查 API；三者都没有 = ZZ（任何国家定向都会对所有人静默不命中） |
+| 地域分流 | 优先级：`CF-IPCountry` / `X-Country-Code` 等 CDN/nginx 注入的国家码 → 启用了 ip138 API 时按访客 IP 查归属地（带缓存）→ 后台「设置→地域兜底」`default_country` → ZZ。头为空或为 `CN` 时调用 ip138 补全国家/省份；其他国家头存在时不查 API。支持中国大陆按省份细分落地（可多选），也支持「全部地区」 |
 | 设备分流 | mobile / tablet / desktop |
-| 规则匹配 | campaign + 设备 + 国家 + 渠道，`priority` 高者优先，同级 `weight` 权重随机（可做 A/B）；campaign 在落地页表单里是**下拉选择**（选项实时从域名池生成、标注代表域名，防手滑打错；旧值/池外值有「当前值」兜底选项不会被覆盖） |
+| 规则匹配 | campaign + 设备 + 国家 + 省份（仅中国大陆，可多选）+ 渠道，`priority` 高者优先，同级 `weight` 权重随机（可做 A/B）；campaign 在落地页表单里是**下拉选择**（选项实时从域名池生成、标注代表域名，防手滑打错；旧值/池外值有「当前值」兜底选项不会被覆盖） |
 | 泛域名落地 | 落地地址可直接填 URL，也可写泛域名根（`a.b.com` / `*.a.b.com`）+ 路径；前缀支持两种模式：**每次访问随机**（每个访客拿到不同的 `随机字母数字.a.b.com`）或固定前缀（🎲 一键生成） |
 | 点击统计 | 每次访问落库（设备/国家/渠道/utm/来源/UA/IP哈希），后台概览 + 明细 |
 | 反作弊 | 识别常见爬虫/无 UA 流量，标记为 bot，不计入有效率 |
@@ -133,12 +133,20 @@ mkdir -p devdata
 
 访客国家判定顺序：
 
-1. 请求头 `CF-IPCountry` / `X-Country-Code` / `X-Geo-Country` / `X-Country`（CDN 或 nginx geoip 注入）——有值即用，不调用 API
-2. 启用 ip138 时，用访客 IP 调 `https://api.ipshudi.com/ipdata/`（默认，国内优化；失败回落 `https://api.ip138.com/ipdata/`），请求头带 `token`
+1. 请求头 `CF-IPCountry` / `X-Country-Code` / `X-Geo-Country` / `X-Country`（CDN 或 nginx geoip 注入）——有值即用；头为非 `CN` 时不再调用 API
+2. 启用 ip138 时，用访客 IP 调 `https://api.ipshudi.com/ipdata/`（默认，国内优化；失败回落 `https://api.ip138.com/ipdata/`），请求头带 `token`。头为空或头为 `CN` 时都会查询（`CN` 头需要补全省份，供省份细分落地）
 3. 后台「设置 → 地域识别」的默认国家码 `default_country`
 4. 仍无 → `ZZ`
 
-ip138 返回中文归属地（国家/省/市/区县/运营商），程序把中文国名映射为 ISO 国家码（如 中国→CN、美国→US、中国香港→HK）后再参与 `offer.Country` 匹配。
+ip138 返回中文归属地（国家/省/市/区县/运营商），程序把中文国名映射为 ISO 国家码（如 中国→CN、美国→US、中国香港→HK）后再参与 `offer.Country` 匹配；省份去掉「省/市/自治区/特别行政区」后缀统一为短名（如 贵州省→贵州、广西壮族自治区→广西）。
+
+### 中国大陆省份细分落地
+
+- 落地页表单的「国家 / 地区」选择「中国大陆」后，会出现省份勾选（31 个省级行政区，可多选；港澳台请直接选对应的国家/地区选项）；不勾选或勾「全部地区」= `province=*`，即按国家整体落地（原有行为）。
+- 匹配规则：`offer.Province` 为空/`*` 匹配任意省份（含省份未知）；设为具体省份列表时只匹配访客省份在列表内的访问。
+- 优先级仍按 `priority`：例如「中国·贵州」priority 10、「中国·全部地区」priority 1 → 贵州访客命中前者，其他省份命中后者。
+- 访客省份来自 ip138；若请求头只有国家（如 Cloudflare 注 `CF-IPCountry=CN`）且未启用 ip138，省份为空，只会命中「全部地区」规则。
+- 后台「点击明细」的「国家/省份」列会显示访客省份。
 
 - **配置方式**：后台「设置 → 地域识别」填 token 并勾选启用，保存立即生效、重启自动加载（存 `site_config`）；也可在 `config.json` 写 `ip138_token`（仅在 `site_config` 尚未保存过 token 时作为初始值播种）。`ip138_endpoint` 留空用默认线路，`ip138_ttl_hours`（默认 24）为单 IP 缓存时长，`ip138_timeout_ms`（默认 1500）为单次上游超时。
 - **性能保护**：带 TTL 内存缓存（上限 5 万条）+ 同 IP 并发请求去重（singleflight）；私有/回环 IP 不查；API 失败/超时直接降级到 `default_country` / `ZZ`，不阻塞入口。

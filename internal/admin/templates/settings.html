@@ -61,7 +61,7 @@
     <div class="muted" style="font-size:12px;margin-bottom:14px">
       访客国家判定顺序：① 请求头（CF-IPCountry / X-Country-Code 等，由 Cloudflare 或 nginx geoip 注入）→
       ② 启用 ip138 时按访客 IP 调 API 查归属地（中文国名自动映射为 ISO 国家码，带内存缓存与并发去重）→
-      ③ 上面的默认国家码兜底 → ④ ZZ。请求头存在时不会调用 API，不消耗额度。
+      ③ 上面的默认国家码兜底 → ④ ZZ。国家头存在且非 CN 时不调用 API；头为空或为 CN 时调用 ip138 补全国家/省份。
     </div>
     <div class="field chk" style="margin-bottom:12px">
       <input type="checkbox" name="ip138_enabled" {{if $p.IP138Enabled}}checked{{end}}>

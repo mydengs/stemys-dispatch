@@ -2,7 +2,7 @@
 {{$p := .Page}}{{$e := $p.Edit}}
 <h1>落地页 / 分流规则</h1>
 <p class="muted" style="margin-bottom:18px">
-匹配条件：<b>campaign</b>（域名活动）+ <b>设备</b> + <b>国家</b> + <b>渠道</b>（均为中文下拉选择）。
+匹配条件：<b>campaign</b>（域名活动）+ <b>设备</b> + <b>国家</b> + <b>省份</b>（仅中国大陆可选，可多选）+ <b>渠道</b>（均为中文下拉/勾选）。
 priority 高者优先；同优先级按 weight 权重随机（可做 A/B）。<br>
 落地要么直接填 <b>URL</b>，要么用<b>泛域名</b>：填根域（如 <span class="mono">a.b.com</span> 或 <span class="mono">*.a.b.com</span>）+ 路径；前缀可选「每次访问随机」（每个访客不同）或「固定」。
 </p>
@@ -19,7 +19,7 @@ priority 高者优先；同优先级按 weight 权重随机（可做 A/B）。<b
           <a href="{{.LandingURL}}" target="_blank" class="mono">{{.LandingURL}}</a>
           {{if .IsRandomSub}}<div><span class="tag" style="background:rgba(230,183,74,.15);color:var(--gold)">每次访问随机前缀</span></div>{{if .StickyTTL}}<div><span class="tag" style="background:rgba(120,190,120,.15);color:#7abf7a">回访粘性：{{stickyLabelZH .StickyTTL}} 内同一用户沿用同一前缀</span></div>{{end}}{{end}}
         </td>
-        <td>{{devLabel .Device}} / {{countryLabelZH .Country}} / {{channelLabelZH .Channel}}</td>
+        <td>{{devLabel .Device}} / {{countryLabelZH .Country}}{{if and .Province (ne .Province "*")}} · {{provinceLabelZH .Province}}{{end}} / {{channelLabelZH .Channel}}</td>
         <td>{{.Priority}} / {{.Weight}}</td>
         <td>{{if .Enabled}}<span class="tag on">启用</span>{{else}}<span class="tag off">停用</span>{{end}}</td>
         <td style="white-space:nowrap">
@@ -98,13 +98,23 @@ priority 高者优先；同优先级按 weight 权重随机（可做 A/B）。<b
           </select>
         </div>
         <div class="field"><label>国家 / 地区</label>
-          <select name="country">
+          <select name="country" id="country">
             {{if $p.CustomCountry}}<option value="{{$e.Country}}" selected>{{$e.Country}}（当前值）</option>{{end}}
             {{range $o := $p.CountryOptions}}
             <option value="{{$o.Value}}" {{if and (eq $e.Country $o.Value) (not $p.CustomCountry)}}selected{{end}}>{{$o.Label}}</option>
             {{end}}
           </select>
         </div>
+      </div>
+      <div class="field" id="province_field">
+        <label>省份细分（仅「中国大陆」可勾选；不勾选 = 全部地区，可多选）</label>
+        <div style="max-height:150px;overflow:auto;border:1px solid #2a3644;border-radius:10px;padding:8px 10px;display:flex;flex-wrap:wrap;gap:6px 14px;font-size:13px">
+          <label style="margin:0;display:flex;align-items:center;gap:4px"><input type="checkbox" name="province" value="*" id="prov_all" {{if $p.ProvinceAll}}checked{{end}}> 全部地区</label>
+          {{range $o := $p.ProvinceOptions}}{{if ne $o.Value "*"}}
+          <label style="margin:0;display:flex;align-items:center;gap:4px;white-space:nowrap"><input type="checkbox" name="province" value="{{$o.Value}}" class="prov_cb" {{if index $p.SelectedProvinces $o.Value}}checked{{end}}> {{$o.Label}}</label>
+          {{end}}{{end}}
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:6px">按省份细分需在「设置 → 地域识别」启用 ip138（访客省份由 ip138 返回）；省份未知的访客只会命中「全部地区」规则。</div>
       </div>
       <div class="field"><label>渠道</label>
         <select name="channel">
@@ -170,5 +180,29 @@ document.getElementById('sticky_on').addEventListener('change',function(){
 ['wildcard_base','path','url','sticky_ttl'].forEach(function(n){var el=document.querySelector('[name='+n+']');if(el)el.addEventListener('input',renderPreview);});
 document.getElementById('sub_label').addEventListener('input',renderPreview);
 renderPreview();
+
+// 省份细分：仅国家=中国大陆(CN)时显示；全部地区与具体省份互斥
+function syncProvince(){
+  var c=document.querySelector('[name=country]').value;
+  var box=document.getElementById('province_field');
+  var on=(c==='CN');
+  box.style.display=on?'':'none';
+  if(!on){
+    document.querySelectorAll('#province_field input[type=checkbox]').forEach(function(x){x.checked=false;});
+    var pa=document.getElementById('prov_all');
+    if(pa) pa.checked=true;
+  }
+}
+var provAll=document.getElementById('prov_all');
+if(provAll){
+  provAll.addEventListener('change',function(){
+    if(this.checked){document.querySelectorAll('.prov_cb').forEach(function(x){x.checked=false;});}
+  });
+}
+document.querySelectorAll('.prov_cb').forEach(function(x){
+  x.addEventListener('change',function(){if(this.checked){document.getElementById('prov_all').checked=false;}});
+});
+document.querySelector('[name=country]').addEventListener('change',syncProvince);
+syncProvince();
 </script>
 {{end}}

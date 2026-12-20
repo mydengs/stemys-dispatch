@@ -151,12 +151,13 @@ var funcs = template.FuncMap{
 		}
 		return *p
 	},
-	"arr":            func(xs ...string) []string { return xs },
-	"devLabel":       devLabel,
-	"countryLabelZH": countryLabelZH,
-	"channelLabelZH": channelLabelZH,
-	"ipClassZH":      ipClassZH,
-	"stickyLabelZH":  stickyLabelZH,
+	"arr":             func(xs ...string) []string { return xs },
+	"devLabel":        devLabel,
+	"countryLabelZH":  countryLabelZH,
+	"provinceLabelZH": provinceLabelZH,
+	"channelLabelZH":  channelLabelZH,
+	"ipClassZH":       ipClassZH,
+	"stickyLabelZH":   stickyLabelZH,
 }
 
 // ---- 路由 ----
@@ -428,7 +429,7 @@ func (a *Admin) offers(w http.ResponseWriter, r *http.Request) {
 	list, _ := a.db.ListOffers()
 	doms, _ := a.db.ListDomains()
 	campaigns := campaignOptions(doms)
-	edit := &store.Offer{Device: "any", Country: "*", Channel: "*", SubMode: "fixed", Weight: 1, Enabled: true}
+	edit := &store.Offer{Device: "any", Country: "*", Province: "*", Channel: "*", SubMode: "fixed", Weight: 1, Enabled: true}
 	if id, err := strconv.ParseInt(r.URL.Query().Get("edit"), 10, 64); err == nil {
 		for _, o := range list {
 			if o.ID == id {
@@ -436,12 +437,21 @@ func (a *Admin) offers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	selectedProvinces := map[string]bool{}
+	for _, p := range splitList(edit.Province) {
+		if p != "*" {
+			selectedProvinces[p] = true
+		}
+	}
 	a.render(w, "offers.html", view{Title: "落地页", Admin: s.username, Flash: r.URL.Query().Get("ok"),
 		Page: map[string]any{
 			"List": list, "Edit": edit,
-			"DeviceOptions":  deviceOptions,
-			"CountryOptions": countryOptions,
-			"ChannelOptions": channelOptions,
+			"DeviceOptions":     deviceOptions,
+			"CountryOptions":    countryOptions,
+			"ProvinceOptions":   provinceOptions,
+			"ProvinceAll":       edit.Province == "" || edit.Province == "*",
+			"SelectedProvinces": selectedProvinces,
+			"ChannelOptions":    channelOptions,
 			// 编辑值不在预设列表时给下拉框一个兜底选项，避免旧数据被覆盖丢失
 			"CustomCountry":   customValueIfUnknown(countryOptions, edit.Country),
 			"CustomChannel":   customValueIfUnknown(channelOptions, edit.Channel),
@@ -476,13 +486,15 @@ func (a *Admin) offersSave(w http.ResponseWriter, r *http.Request) {
 	base := strings.TrimSpace(r.FormValue("wildcard_base"))
 	base = strings.TrimPrefix(base, "*.")
 	base = strings.Trim(base, ".")
+	country := def(strings.TrimSpace(r.FormValue("country")), "*")
 	o := &store.Offer{
 		ID:       id,
 		Name:     strings.TrimSpace(r.FormValue("name")),
 		URL:      strings.TrimSpace(r.FormValue("url")),
 		Campaign: strings.TrimSpace(r.FormValue("campaign")),
 		Device:   def(strings.TrimSpace(r.FormValue("device")), "any"),
-		Country:  def(strings.TrimSpace(r.FormValue("country")), "*"),
+		Country:  country,
+		Province: offerProvinceFromForm(r, country),
 		Channel:  def(strings.TrimSpace(r.FormValue("channel")), "*"),
 		Weight:   weight,
 		Priority: priority,
@@ -513,6 +525,35 @@ func (a *Admin) offersDelete(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.FormValue("id"), 10, 64)
 	_ = a.db.DeleteOffer(id)
 	http.Redirect(w, r, "/admin/offers?ok=已删除", http.StatusFound)
+}
+
+// offerProvinceFromForm 解析省份多选：仅当国家为中国大陆(CN)时生效；未勾选或勾选「全部地区」= "*"。
+func offerProvinceFromForm(r *http.Request, country string) string {
+	if country != "CN" {
+		return "*"
+	}
+	all := false
+	var picked []string
+	seen := map[string]bool{}
+	for _, v := range r.Form["province"] {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		if v == "*" {
+			all = true
+			continue
+		}
+		if _, ok := provinceLabels[v]; !ok || seen[v] {
+			continue
+		}
+		seen[v] = true
+		picked = append(picked, v)
+	}
+	if all || len(picked) == 0 {
+		return "*"
+	}
+	return strings.Join(picked, ",")
 }
 
 // ---- 分享链接 ----

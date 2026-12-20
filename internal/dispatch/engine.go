@@ -18,6 +18,7 @@ type Visitor struct {
 	Host      string
 	Device    string // mobile|tablet|desktop
 	Country   string // ISO 国家码，未知为 ZZ
+	Province  string // 省份（如 贵州），未知为空；仅中国大陆细分用
 	Channel   string // wechat|qq|douyin|... 或 utm_source 原值
 	UTMSource string
 	UTMMedium string
@@ -83,6 +84,7 @@ func detectBot(ua, referer string) bool {
 // 优先级：CDN/nginx 注入的国家头（Cloudflare 用 CF-IPCountry，nginx geoip 用 X-Country-Code）
 // → 启用了 ip138 API 时按访客 IP 查询归属地 → DefaultCountry 兜底（后台 site_config.default_country）
 // → ZZ（未知）。未配置 ip138 且无头时行为与旧版一致。
+// 省份：仅当国家头缺失或为 CN 时调用 ip138 补全（中国省份细分需要）；其他国家头存在时不查 API。
 var defaultCountry atomic.Value // string
 
 func SetDefaultCountry(cc string) { defaultCountry.Store(strings.ToUpper(strings.TrimSpace(cc))) }
@@ -94,19 +96,67 @@ func GetDefaultCountry() string {
 	return ""
 }
 
-func detectCountry(r *http.Request) string {
-	for _, h := range []string{"CF-IPCountry", "X-Country-Code", "X-Geo-Country", "X-Country"} {
+var countryHeaders = []string{"CF-IPCountry", "X-Country-Code", "X-Geo-Country", "X-Country"}
+
+// detectGeo 返回 (国家码, 省份)。头优先；头缺失或为 CN 时用 ip138 补全（省份仅中国细分用）。
+func detectGeo(r *http.Request) (string, string) {
+	headerCC := ""
+	for _, h := range countryHeaders {
 		if v := strings.TrimSpace(r.Header.Get(h)); v != "" {
-			return strings.ToUpper(v)
+			headerCC = strings.ToUpper(v)
+			break
 		}
 	}
-	if cc := geoCountry(r); cc != "" {
-		return cc
+	if headerCC == "" || headerCC == "CN" {
+		if res, ok := geoLookup(r); ok {
+			province := normalizeProvince(res.Region)
+			if headerCC != "" {
+				return headerCC, province
+			}
+			if res.CountryCode != "" {
+				return res.CountryCode, province
+			}
+		}
+	}
+	if headerCC != "" {
+		return headerCC, ""
 	}
 	if cc := GetDefaultCountry(); cc != "" {
-		return cc
+		return cc, ""
 	}
-	return "ZZ"
+	return "ZZ", ""
+}
+
+func detectCountry(r *http.Request) string {
+	cc, _ := detectGeo(r)
+	return cc
+}
+
+// normalizeProvince 去掉省份名的行政后缀（省/市/自治区/特别行政区等），统一成 ip138 的短名。
+func normalizeProvince(p string) string {
+	p = strings.TrimSpace(p)
+	for _, s := range []string{"特别行政区", "维吾尔自治区", "壮族自治区", "回族自治区", "自治区", "省", "市"} {
+		p = strings.TrimSuffix(p, s)
+	}
+	return p
+}
+
+// matchProvince 省份列表匹配：空或 * = 全部地区；访客省份未知时不命中具体省份规则。
+func matchProvince(list, value string) bool {
+	list = strings.TrimSpace(list)
+	if list == "" || list == "*" {
+		return true
+	}
+	value = normalizeProvince(value)
+	if value == "" {
+		return false
+	}
+	for _, part := range strings.Split(list, ",") {
+		if strings.EqualFold(normalizeProvince(part), value) {
+			return true
+		}
+	}
+	return false
 }
 
 // ---- 渠道识别 ----
@@ -174,10 +224,12 @@ func Parse(r *http.Request) Visitor {
 	if i := strings.LastIndex(host, ":"); i >= 0 && !strings.Contains(host[i:], "]") {
 		host = host[:i]
 	}
+	country, province := detectGeo(r)
 	return Visitor{
 		Host:      host,
 		Device:    detectDevice(ua),
-		Country:   detectCountry(r),
+		Country:   country,
+		Province:  province,
 		Channel:   detectChannel(r, ua),
 		UTMSource: q.Get("utm_source"),
 		UTMMedium: q.Get("utm_medium"),
@@ -310,10 +362,13 @@ func Select(offers []store.Offer, v Visitor, campaign string) *store.Offer {
 		if o.Campaign != campaign {
 			continue
 		}
-		if !matchList(o.Device, v.Device) {
+		if strings.TrimSpace(o.Device) != "any" && !matchList(o.Device, v.Device) {
 			continue
 		}
 		if !matchList(o.Country, v.Country) {
+			continue
+		}
+		if !matchProvince(o.Province, v.Province) {
 			continue
 		}
 		if !matchList(o.Channel, v.Channel) {
@@ -368,6 +423,7 @@ func BuildClick(v Visitor, offer *store.Offer, campaign string, r *http.Request,
 		Campaign:  campaign,
 		Device:    v.Device,
 		Country:   v.Country,
+		Province:  v.Province,
 		Channel:   v.Channel,
 		UTMSource: v.UTMSource,
 		UTMMedium: v.UTMMedium,
